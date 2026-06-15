@@ -1,0 +1,190 @@
+#include <Wire.h>
+#include <MPU6050.h>
+#include <ESP8266WiFi.h>
+#include <WiFiClientSecure.h>
+#include <UniversalTelegramBot.h>
+
+MPU6050 mpu;
+
+// WiFi
+const char* ssid = "Roshan";
+const char* password = "123456788";
+
+// Telegram
+#define BOT_TOKEN "YOUR_NEW_BOT_TOKEN"
+#define CHAT_ID "6310646337"
+
+WiFiClientSecure client;
+UniversalTelegramBot bot(BOT_TOKEN, client);
+
+// Pins
+#define BUZZER_PIN D5
+#define LED_PIN D6
+#define MIC_PIN A0
+
+// 🔧 Thresholds (Tuned for helmet)
+float impactThreshold = 2.0;   // sudden acceleration
+float tiltThreshold   = 45.0;  // head tilt
+float fallThreshold   = 65.0;  // serious fall
+
+int soundThreshold = 1150;
+
+int impactCount = 0;
+
+unsigned long lastAlertTime = 0;
+int alertDelay = 5000;
+
+void setup() {
+  Serial.begin(115200);
+  Wire.begin(D2, D1);
+
+  pinMode(BUZZER_PIN, OUTPUT);
+  pinMode(LED_PIN, OUTPUT);
+
+  digitalWrite(BUZZER_PIN, LOW);
+  digitalWrite(LED_PIN, LOW);
+
+  mpu.initialize();
+
+  WiFi.begin(ssid, password);
+  Serial.print("Connecting to WiFi");
+
+  int count = 0;
+  while (WiFi.status() != WL_CONNECTED && count < 20) {
+    delay(500);
+    Serial.print(".");
+    count++;
+  }
+
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.println("\n✅ Connected to WiFi");
+  } else {
+    Serial.println("\n❌ WiFi Failed!");
+  }
+
+  client.setInsecure();
+}
+
+void loop() {
+
+  // 📡 Reconnect WiFi if disconnected
+  if (WiFi.status() != WL_CONNECTED) {
+    WiFi.begin(ssid, password);
+    delay(1000);
+    return;
+  }
+
+  int16_t ax, ay, az;
+  mpu.getAcceleration(&ax, &ay, &az);
+
+  float Ax = ax / 16384.0;
+  float Ay = ay / 16384.0;
+  float Az = az / 16384.0;
+
+  // 📊 Total acceleration
+  float totalAcc = sqrt(Ax*Ax + Ay*Ay + Az*Az);
+
+  // 🎯 Angle calculation (IMPORTANT)
+  float roll  = atan2(Ay, Az) * 180 / PI;
+  float pitch = atan2(-Ax, sqrt(Ay * Ay + Az * Az)) * 180 / PI;
+
+  int micValue = analogRead(MIC_PIN);
+
+  // Debug
+  Serial.print("Acc: ");
+  Serial.print(totalAcc);
+  Serial.print(" | Roll: ");
+  Serial.print(roll);
+  Serial.print(" | Pitch: ");
+  Serial.print(pitch);
+  Serial.print(" | Mic: ");
+  Serial.println(micValue);
+
+  // ==============================
+  // 🔥 COMBINED IMPACT + TILT LOGIC
+  // ==============================
+  if ((totalAcc > impactThreshold) && 
+      (abs(roll) > tiltThreshold || abs(pitch) > tiltThreshold)) {
+    impactCount++;
+  } else {
+    impactCount = 0;
+  }
+
+  // ==============================
+  // 🚨 FALL DETECTION (HIGH PRIORITY)
+  // ==============================
+  if ((abs(roll) > fallThreshold || abs(pitch) > fallThreshold) && 
+      millis() - lastAlertTime > alertDelay) {
+
+    Serial.println("🚨 FALL DETECTED!");
+
+    digitalWrite(LED_PIN, HIGH);
+
+    for (int i = 0; i < 3; i++) {
+      digitalWrite(BUZZER_PIN, HIGH);
+      delay(200);
+      digitalWrite(BUZZER_PIN, LOW);
+      delay(200);
+    }
+
+    bot.sendMessage(CHAT_ID, "🚨 Helmet Fall Detected!", "");
+
+    digitalWrite(LED_PIN, LOW);
+    lastAlertTime = millis();
+    impactCount = 0;
+  }
+
+  // ==============================
+  // 🚨 IMPACT DETECTION
+  // ==============================
+  else if (impactCount >= 3 && millis() - lastAlertTime > alertDelay) {
+
+    Serial.println("🚨 IMPACT + TILT DETECTED!");
+
+    digitalWrite(LED_PIN, HIGH);
+
+    for (int i = 0; i < 3; i++) {
+      digitalWrite(BUZZER_PIN, HIGH);
+      delay(300);
+      digitalWrite(BUZZER_PIN, LOW);
+      delay(300);
+    }
+
+    bool sent = bot.sendMessage(CHAT_ID, "🚨 Accident Detected!", "");
+
+    if (sent) Serial.println("✅ Message Sent Successfully");
+    else Serial.println("❌ Failed to Send Message");
+
+    digitalWrite(LED_PIN, LOW);
+
+    lastAlertTime = millis();
+    impactCount = 0;
+  }
+
+  // ==============================
+  // 🔊 SOUND DETECTION
+  // ==============================
+  else if (micValue > soundThreshold && millis() - lastAlertTime > alertDelay) {
+
+    Serial.println("🔊 LOUD SOUND!");
+
+    digitalWrite(LED_PIN, HIGH);
+
+    digitalWrite(BUZZER_PIN, HIGH);
+    delay(200);
+    digitalWrite(BUZZER_PIN, LOW);
+
+    bot.sendMessage(CHAT_ID, "🔊 Loud Sound Detected!", "");
+
+    digitalWrite(LED_PIN, LOW);
+
+    lastAlertTime = millis();
+  }
+
+  else {
+    digitalWrite(BUZZER_PIN, LOW);
+    digitalWrite(LED_PIN, LOW);
+  }
+
+  delay(100);
+}code for example
